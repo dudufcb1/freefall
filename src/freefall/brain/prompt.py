@@ -7,6 +7,7 @@ import re
 from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
 from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
 from ..types import Frame
+from . import prompt_files
 
 # Sequences in a user's note that could pass for prompt structure: code fences,
 # chat-template tokens and role tags, heading or quote markers, separator runs.
@@ -118,11 +119,36 @@ _PROMPTS = {
 }
 
 
+_PLATFORM_FILL = {
+    "macos": ("macOS", "cmd", _MAC_SHORTCUTS),
+    "windows": ("Windows", "ctrl", _WINDOWS_SHORTCUTS),
+    "linux": ("Linux", "ctrl", _LINUX_SHORTCUTS),
+}
+
+
+def _draw_section() -> str:
+    """La sección de dibujos en pantalla: la del usuario si la editó (prompt_files)."""
+    return prompt_files.load("dibujar-en-pantalla", DRAW_SECTION)
+
+
 def _platform_prompt(platform: str | None = None) -> str:
-    return _PROMPTS[resolve_platform(platform)]
+    """El prompt de operar para la plataforma, con las piezas que el usuario haya
+    editado en ~/.config/freefall/prompts/ (prompt_files); si no editó ninguna,
+    es el mismo texto de _PROMPTS."""
+    os_name, modifier, shortcuts = _PLATFORM_FILL[resolve_platform(platform)]
+    return prompt_files.fill(
+        "operar",
+        _TEMPLATE,
+        os_name=os_name,
+        modifier=modifier,
+        shortcuts=shortcuts,
+        draw=_draw_section(),
+        draw_in_app=prompt_files.load("dibujar-en-apps", DRAW_IN_APP),
+    )
 
 
-SYSTEM_PROMPT = _platform_prompt()
+# El del código, sin leer archivos al importar; system_prompt() sí los lee en cada turno.
+SYSTEM_PROMPT = _PROMPTS[resolve_platform(None)]
 
 # With the Freefall app as the client, `open "Name"` opens and switches apps in
 # every mode. The terminal runner has no such command and keeps Spotlight.
@@ -238,11 +264,11 @@ def _language_hint(language: str) -> str:
         return ""
     from ..audio.stt import language_name
 
-    return LANGUAGE_PROMPT.format(name=language_name(language))
+    return prompt_files.fill("idioma", LANGUAGE_PROMPT, name=language_name(language))
 
 
 def _guide_prompt(platform: str, draw: bool = True) -> str:
-    prompt = GUIDE_PROMPT if draw else GUIDE_PROMPT_V1
+    prompt = prompt_files.load("guia", GUIDE_PROMPT) if draw else prompt_files.load("guia-sin-dibujos", GUIDE_PROMPT_V1)
     if platform == "macos":
         return prompt
     return prompt.replace("things on their Mac", f"things on their {PLATFORM_NAMES[platform]} computer")
@@ -285,7 +311,7 @@ def system_prompt(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
-        prompt = prompt.replace(DRAW_SECTION, "")
+        prompt = prompt.replace(_draw_section(), "")
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:

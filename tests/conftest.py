@@ -89,6 +89,13 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 
 
 @pytest.fixture(autouse=True)
+def _no_user_prompt_files(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Los prompts que el usuario edita en ~/.config/freefall/prompts no entran
+    a las pruebas: cada prueba ve una carpeta vacía, o sea los del código."""
+    monkeypatch.setenv("FREEFALL_PROMPTS_DIR", str(tmp_path_factory.mktemp("prompts")))
+
+
+@pytest.fixture(autouse=True)
 def _acting_lock_per_test(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """A live brain takes the acting lock (safety/acting.py): each test gets
     its own, never the one in the real home folder."""
