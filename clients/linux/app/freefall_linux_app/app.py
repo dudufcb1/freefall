@@ -187,6 +187,7 @@ class App:
 
     def _anchor_answers(self) -> bool:
         self.overlay.answer_anchor_y = self.bar.answer_anchor()
+        self.overlay.answer_center_x = self.bar.answer_center_x()
         return False
 
     # ------------------------------------------------------------ lo que hace el usuario

@@ -197,6 +197,12 @@ class Bar(Gtk.Window):  # type: ignore[misc]  # PyGObject no trae tipos para myp
             x = geo.x + (geo.width - WIDTH) // 2
         self.move(x, geo.y + TOP)
 
+    def answer_center_x(self) -> float:
+        """El centro horizontal de la barra: ahí se centra la tarjeta de respuesta."""
+        x, _ = self.get_position()
+        width, _ = self.get_size()
+        return float(x + width / 2)
+
     def answer_anchor(self) -> float:
         """Debajo de la barra: ahí va la tarjeta de respuesta sin lugar propio."""
         _, y = self.get_position()

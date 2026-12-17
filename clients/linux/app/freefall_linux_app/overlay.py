@@ -17,9 +17,10 @@ import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import GLib, Gtk, Pango, PangoCairo  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 from . import markup  # noqa: E402
 from .draw_lines import Clear, Erase, Shape  # noqa: E402
@@ -79,6 +80,9 @@ class Overlay(Gtk.Window):  # type: ignore[misc]  # PyGObject no trae tipos para
         self.move(0, 0)
         self.resize(screen.get_width(), screen.get_height())
         self.answer_anchor_y = answer_anchor_y
+        # Centro horizontal de la tarjeta sin lugar propio: debajo de la barra,
+        # en su monitor (centrar en toda la pantalla la partía entre dos monitores).
+        self.answer_center_x: float | None = None
         self.drawings: list[Drawing] = []
         self.act: tuple[float, float, float] | None = None  # x, y, cuándo
         self._ticking = False
@@ -272,8 +276,10 @@ class Overlay(Gtk.Window):  # type: ignore[misc]  # PyGObject no trae tipos para
         if s.points:
             x, y = s.points[0]
         else:
-            x = (self.get_screen().get_width() - width) / 2
+            center = self.answer_center_x if self.answer_center_x is not None else self.get_screen().get_width() / 2
+            x = center - width / 2
             y = self.answer_anchor_y
+        x, y = _inside_monitor(x, y, width, h + 32)
         # Papel claro como la barra, con sombra para leerse sobre cualquier fondo.
         _round_rect(cr, x + 2, y + 4, width, h + 32, 16)
         cr.set_source_rgba(0.16, 0.14, 0.12, 0.10 * a)
@@ -287,6 +293,22 @@ class Overlay(Gtk.Window):  # type: ignore[misc]  # PyGObject no trae tipos para
         cr.set_source_rgba(0.17, 0.16, 0.16, a)
         cr.move_to(x + 18, y + 16)
         PangoCairo.show_layout(cr, layout)
+
+
+def _inside_monitor(x: float, y: float, width: float, height: float) -> tuple[float, float]:
+    """Recorre la tarjeta para que quede entera dentro del monitor donde cae
+    su esquina: nunca partida entre dos monitores ni cortada en la orilla."""
+    display = Gdk.Display.get_default()
+    if display is None:
+        return x, y
+    monitor = display.get_monitor_at_point(int(x + 1), int(y + 1)) or display.get_primary_monitor()
+    if monitor is None:
+        return x, y
+    geo = monitor.get_geometry()
+    margin = 8
+    x = min(max(x, geo.x + margin), geo.x + geo.width - width - margin)
+    y = min(max(y, geo.y + margin), geo.y + geo.height - height - margin)
+    return x, y
 
 
 def _erased(s: Shape, e: Erase) -> bool:
