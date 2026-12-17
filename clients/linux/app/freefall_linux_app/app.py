@@ -185,7 +185,14 @@ class App:
         self.bar.show_reply(f"Tú: {text}")
         self.bar.set_status("working", "Pensando…")
         self.panel.log("you", f"Tú: {text}")
-        self.link.text(self._instruction(self.steering.compose(text)))
+        # Con una tarea a medias el cerebro no acepta texto nuevo: se interrumpe
+        # primero (steer) y va la orden original con la aclaración.
+        busy = self.steering.active
+        message = self._instruction(self.steering.compose(text))
+        if busy:
+            self.link.steer(message)
+        else:
+            self.link.text(message)
 
     def _instruction(self, request: str) -> str:
         """Lo que recibe el cerebro: el objetivo de la sesión, el mapa del

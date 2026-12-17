@@ -37,6 +37,9 @@ use crate::transport::{Transport, WsTransport};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiCommand {
     Text { text: String },
+    /// Corrección a media tarea: interrumpe lo que esté haciendo y manda el
+    /// texto (la orden original con la aclaración) como tarea nueva.
+    Steer { text: String },
     Confirm { id: String, approved: bool },
     Stop,
     Memory { text: String },
@@ -323,6 +326,10 @@ fn apply<T: Transport>(c: &mut Client<T>, cmd: UiCommand, pinned: Option<u32>) -
             c.send_text(&text)?;
             Ok(true)
         }
+        UiCommand::Steer { text } => {
+            c.interrupt_for_steer()?;
+            apply(c, UiCommand::Text { text }, pinned)
+        }
         UiCommand::Text { .. } | UiCommand::Quit | UiCommand::Restart { .. } | UiCommand::Display { .. } => Ok(false),
         UiCommand::Confirm { id, approved } => c.reply_confirm(&id, approved).map(|_| false),
         UiCommand::Stop => c.stop_all().map(|_| false),
@@ -425,6 +432,10 @@ mod tests {
             }
         );
         assert_eq!(parse(r#"{"type":"stop"}"#).unwrap(), UiCommand::Stop);
+        assert_eq!(
+            parse(r#"{"type":"steer","text":"de las largas"}"#).unwrap(),
+            UiCommand::Steer { text: "de las largas".into() }
+        );
         // Limpiar el contexto (con o sin cambio de modo) y fijar o soltar el monitor.
         assert_eq!(
             parse(r#"{"type":"restart","mode":"guide"}"#).unwrap(),

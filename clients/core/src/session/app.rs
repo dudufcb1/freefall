@@ -103,6 +103,13 @@ impl<T: Transport> Client<T> {
         self.halt(NackScope::Escape)
     }
 
+    /// Interrumpe la tarea en curso para corregirla sobre la marcha: el cerebro
+    /// la detiene (no acepta texto nuevo con una tarea a medias) pero la sesión
+    /// no queda parada como con Esc dos veces.
+    pub fn interrupt_for_steer(&mut self) -> Result<(), String> {
+        self.halt(NackScope::UserInput)
+    }
+
     /// Manda el texto de un `memory.set` (instrucciones personalizadas).
     pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::MEMORY_SET, &json!({ "text": text }))

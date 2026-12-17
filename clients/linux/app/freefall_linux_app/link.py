@@ -176,6 +176,10 @@ class ClientLink:
         """Fija el monitor de trabajo; 0 = el que tenga el ratón."""
         self.send({"type": "display", "display": display or None})
 
+    def steer(self, text: str) -> None:
+        """Corrige la tarea en curso: el cliente la interrumpe y manda el texto."""
+        self.send({"type": "steer", "text": text})
+
     def text(self, text: str) -> None:
         self.send({"type": "text", "text": text})
 
