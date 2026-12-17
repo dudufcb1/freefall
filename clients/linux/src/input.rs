@@ -101,9 +101,45 @@ impl Input for ElementsOnly {
     }
 }
 
+/// Puntos intermedios para llevar el puntero de `from` a `to` a `speed`
+/// pixeles por segundo, con aceleración y frenado suaves, un punto cada
+/// `step_ms`. Sin el destino (el que llama lo manda al final). Vacío si
+/// `speed` es 0 o la distancia es menor a un par de pixeles.
+pub fn glide_path(from: (f64, f64), to: (f64, f64), speed: f64, max_ms: f64, step_ms: u64) -> Vec<(f64, f64)> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let dist = dx.hypot(dy);
+    if speed <= 0.0 || dist < 3.0 || step_ms == 0 {
+        return Vec::new();
+    }
+    let ms = (dist / speed * 1000.0).min(max_ms);
+    let steps = (ms / step_ms as f64).round() as usize;
+    (1..steps)
+        .map(|i| {
+            let t = i as f64 / steps as f64;
+            let ease = t * t * (3.0 - 2.0 * t);
+            (from.0 + dx * ease, from.1 + dy * ease)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glide_path_eases_between_the_points_and_respects_the_cap() {
+        // De (0,0) a (1000,0) a 2500 px/s serían 400 ms: 50 pasos de 8 ms.
+        // Los puntos avanzan siempre, sin pasarse del destino, y no lo incluyen.
+        let path = glide_path((0.0, 0.0), (1000.0, 0.0), 2500.0, 450.0, 8);
+        assert_eq!(path.len(), 49);
+        assert!(path.windows(2).all(|w| w[1].0 > w[0].0));
+        assert!(path.last().unwrap().0 < 1000.0);
+        // Muy lejos, el tope de tiempo manda: 450 ms son ~56 pasos.
+        assert!(glide_path((0.0, 0.0), (9000.0, 0.0), 2500.0, 450.0, 8).len() <= 56);
+        // Velocidad 0 o una distancia mínima: brinca directo, sin intermedios.
+        assert!(glide_path((0.0, 0.0), (500.0, 0.0), 0.0, 450.0, 8).is_empty());
+        assert!(glide_path((10.0, 10.0), (11.0, 11.0), 2500.0, 450.0, 8).is_empty());
+    }
 
     #[test]
     fn events_to_ops() {

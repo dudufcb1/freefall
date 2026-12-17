@@ -322,6 +322,12 @@ pub struct X11Capture {
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
     private_ok: bool,
+    /// El último cuadro de cada monitor, para saber qué cambió en el siguiente.
+    previous: HashMap<u32, Canvas>,
+    /// Qué cambió en el último cuadro (`changed_rect`).
+    change: Option<Vec<i64>>,
+    /// Zonas del escritorio que se tapan (la barra de la app).
+    mask: Vec<[f64; 4]>,
 }
 
 impl X11Capture {
@@ -349,6 +355,9 @@ impl X11Capture {
             redirected: RefCell::new(HashMap::new()),
             paint: RefCell::new(PaintTracker::default()),
             private_ok,
+            previous: HashMap::new(),
+            change: None,
+            mask: Vec::new(),
         })
     }
 
@@ -558,6 +567,19 @@ impl Capture for X11Capture {
         self.x.monitors().get(display.checked_sub(1)? as usize).copied()
     }
 
+    fn last_change(&self) -> Option<Vec<i64>> {
+        self.change.clone()
+    }
+
+    fn set_mask(&mut self, rects: Vec<[f64; 4]>) {
+        self.mask = rects;
+    }
+
+    fn pointer(&self) -> Option<(f64, f64)> {
+        let p = self.x.conn.query_pointer(self.x.root).ok()?.reply().ok()?;
+        Some((f64::from(p.root_x), f64::from(p.root_y)))
+    }
+
     fn windows(&self) -> Vec<WindowInfo> {
         let owned = self.owned();
         // A target window counts as on screen only once the app has drawn
@@ -571,8 +593,17 @@ impl Capture for X11Capture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let (canvas, owner) = self.grab_canvas(display, plan)?;
+        let (mut canvas, owner) = self.grab_canvas(display, plan)?;
+        let size = [canvas.width, canvas.height];
+        for rect in &self.mask {
+            canvas.fill(pixels::to_canvas(*rect, plan.region, size), MASK_RGB);
+        }
         let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
+        self.change = Some(match self.previous.get(&display) {
+            Some(prev) => pixels::changed_rect(prev, &canvas, CHANGE_TOLERANCE),
+            None => vec![0, 0, canvas.width as i64, canvas.height as i64],
+        });
+        self.previous.insert(display, canvas.clone());
         Ok(Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
             width: canvas.width,
@@ -582,13 +613,26 @@ impl Capture for X11Capture {
     }
 }
 
+/// Color con que se tapa la barra de la app en los cuadros (el de la barra).
+const MASK_RGB: [u8; 3] = [22, 22, 26];
+/// Diferencia por canal que todavía cuenta como el mismo pixel.
+const CHANGE_TOLERANCE: u8 = 12;
+
 // ------------------------------------------------------------------ drive-mode input
 
 /// XTest input for drive mode only: it moves the user's pointer and goes to
 /// the focused window. Refuses while the user holds a modifier.
 pub struct XTestInput {
     x: X11,
+    /// Velocidad del puntero en pixeles por segundo; 0 brinca directo al punto.
+    speed: f64,
 }
+
+/// Velocidad por defecto del puntero del agente (pixeles por segundo).
+pub const DEFAULT_MOUSE_SPEED: f64 = 2500.0;
+/// Ningún desplazamiento tarda más que esto, por lejos que esté el destino.
+const MAX_GLIDE_MS: f64 = 450.0;
+const GLIDE_STEP_MS: u64 = 8;
 
 impl XTestInput {
     pub fn new(x: X11) -> Result<XTestInput, String> {
@@ -596,7 +640,29 @@ impl XTestInput {
             .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
             .map_err(e)?
             .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
+        Ok(XTestInput {
+            x,
+            speed: DEFAULT_MOUSE_SPEED,
+        })
+    }
+
+    /// Cambia la velocidad del puntero (`FREEFALL_MOUSE_SPEED`).
+    pub fn with_speed(mut self, speed: f64) -> Self {
+        self.speed = speed.max(0.0);
+        self
+    }
+
+    /// Desliza el puntero desde donde está hasta (x, y) con aceleración suave,
+    /// para que el usuario pueda seguir con la vista lo que hace el agente.
+    fn glide(&self, x: f64, y: f64) -> Result<(), String> {
+        let here = self.x.conn.query_pointer(self.x.root).map_err(e)?.reply().map_err(e)?;
+        let (x0, y0) = (f64::from(here.root_x), f64::from(here.root_y));
+        for (px, py) in input::glide_path((x0, y0), (x, y), self.speed, MAX_GLIDE_MS, GLIDE_STEP_MS) {
+            self.fake(xproto::MOTION_NOTIFY_EVENT, 0, px.floor() as i16, py.floor() as i16)?;
+            self.x.conn.flush().map_err(e)?;
+            std::thread::sleep(std::time::Duration::from_millis(GLIDE_STEP_MS));
+        }
+        self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)
     }
 
     fn user_holds_modifier(&self) -> Result<bool, String> {
@@ -691,9 +757,7 @@ impl Input for XTestInput {
         }
         for op in input::ops(events)? {
             match op {
-                Op::Motion { x, y } => {
-                    self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
-                }
+                Op::Motion { x, y } => self.glide(x, y)?,
                 Op::Button { button, press } => {
                     let kind = if press {
                         xproto::BUTTON_PRESS_EVENT

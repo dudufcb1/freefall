@@ -31,6 +31,19 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// Dónde está el puntero ahora, en puntos globales. None si no se sabe.
+    fn pointer(&self) -> Option<(f64, f64)> {
+        None
+    }
+    /// Qué cambió en el último cuadro respecto al anterior del mismo monitor,
+    /// en pixeles del cuadro (`changed_rect` del protocolo): `[]` nada,
+    /// `[x, y, w, h]` esa zona, None si no se sabe.
+    fn last_change(&self) -> Option<Vec<i64>> {
+        None
+    }
+    /// Zonas del escritorio (puntos globales) que se tapan en los cuadros: la
+    /// barra de la app, para que el agente no vea su propia interfaz cambiar.
+    fn set_mask(&mut self, _rects: Vec<[f64; 4]>) {}
 }
 
 #[derive(Debug, Clone, PartialEq)]

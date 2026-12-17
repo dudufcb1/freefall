@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::Backends;
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -19,6 +19,11 @@ use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
+
+mod app;
+mod elements;
+
+pub use app::{Launcher, Note, NoteSink};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -31,6 +36,9 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Anuncia la capacidad `draw`: el cerebro manda dibujos (box, card,
+    /// answer...) y la sesión se los pasa a la capa por `Note::Draw`.
+    pub draw: bool,
 }
 
 impl ClientConfig {
@@ -42,6 +50,7 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            draw: false,
         }
     }
 }
@@ -77,6 +86,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    notes: Option<NoteSink>,
+    launcher: Option<Launcher>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -106,6 +117,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            notes: None,
+            launcher: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -144,6 +157,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.cfg.draw {
+            capabilities.push("draw".into());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -222,7 +238,7 @@ impl<T: Transport> Client<T> {
             height: frame.height,
             display,
             scale: frame.width as f64 / plan.region[2],
-            changed_rect: None,
+            changed_rect: self.b.capture.last_change(),
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
@@ -242,45 +258,6 @@ impl<T: Transport> Client<T> {
             self.send_table(target, seq, plan.region, size)?;
         }
         Ok(true)
-    }
-
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
-        {
-            let table = table.clone();
-            return self.send(
-                ev::AX_ELEMENTS,
-                &AxElements {
-                    table,
-                    frame_seq: seq,
-                    frame: size,
-                    elements: None,
-                    truncated: None,
-                    unchanged: Some(true),
-                },
-            );
-        }
-        self.table_serial += 1;
-        let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
-        while self.tables.len() > KEEP_TABLES {
-            self.tables.pop_front();
-        }
-        self.last_table = Some((elements.clone(), size));
-        self.send(
-            ev::AX_ELEMENTS,
-            &AxElements {
-                table,
-                frame_seq: seq,
-                frame: size,
-                elements: Some(elements),
-                truncated: truncated.then_some(true),
-                unchanged: None,
-            },
-        )
     }
 
     /// Receive and handle at most one message, and carry on after a `wait`
@@ -319,6 +296,7 @@ impl<T: Transport> Client<T> {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
+            BrainEvent::ConfirmRequest(_) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {}
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
@@ -418,6 +396,12 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if line.is_overlay() && self.cfg.draw {
+            return self.draw(c);
+        }
+        if matches!(&line, Line::NoInput { verb } if verb == "done") {
+            self.note_done(&c.line);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -445,6 +429,9 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        if let (Some(sink), Some(plan::PlannedEvent::MouseMove { x, y })) = (self.notes.as_mut(), events.first()) {
+            sink(Note::Act { x: *x, y: *y });
+        }
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -512,93 +499,6 @@ impl<T: Transport> Client<T> {
         Ok(strongest)
     }
 
-    /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
-        {
-            return Err("off_target_app".into());
-        }
-        if self.cfg.mode == Mode::DryRun {
-            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
-        }
-        Err("bad_command: this client cannot open apps or folders yet".into())
-    }
-
-    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
-        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
-        let n = match line {
-            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
-            _ => unreachable!(),
-        };
-        if n != r.n {
-            return Err("bad_command: element id differs from the table reference".into());
-        }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
-        // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
-        let same = |e: &AxElement| {
-            e.role == el.role
-                && (
-                    e.title.as_ref(),
-                    e.label.as_ref(),
-                    e.placeholder.as_ref(),
-                    e.id.as_ref(),
-                ) == (
-                    el.title.as_ref(),
-                    el.label.as_ref(),
-                    el.placeholder.as_ref(),
-                    el.id.as_ref(),
-                )
-                && (e.x - el.x).abs() <= 1
-                && (e.y - el.y).abs() <= 1
-                && (e.w - el.w).abs() <= 1
-                && (e.h - el.h).abs() <= 1
-        };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
-        let action = match line {
-            Line::PressElement { .. } => AxAction::Press,
-            Line::FocusElement { .. } => AxAction::Focus,
-            Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
-            _ => unreachable!(),
-        };
-        if current.enabled == Some(false) && action != AxAction::Focus {
-            return Err("element_disabled".into());
-        }
-        // Background mode must not steal foreground focus (#747): a Focus
-        // action (or Press on a text field, which focuses) is refused
-        // recoverably so the planner can use coordinates or ask for Drive.
-        // Dry-run above already planned it without posting anything.
-        if self.cfg.mode == Mode::Background
-            && (matches!(action, AxAction::Focus)
-                || (matches!(action, AxAction::Press)
-                    && matches!(current.role.as_str(), "field" | "combobox" | "document")))
-        {
-            return Err(
-                "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
-                    .into(),
-            );
-        }
-        let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
-        if self.cfg.mode == Mode::DryRun {
-            let verb = match action {
-                AxAction::Press => "press",
-                AxAction::Focus => "focus",
-                AxAction::Insert(_) => "insert",
-            };
-            return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
-        }
-        let via = self.b.ax.act(target, &current, &action)?;
-        Ok(json!({ "via": via, "element": read_back }))
-    }
-
     /// Feed one user input event from the OS monitor. Esc twice stops the
     /// session for good; other user input NACKs what is in flight.
     ///
@@ -618,6 +518,13 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.halt(scope)?;
+        Ok(d)
+    }
+
+    /// Suelta lo que el agente tenga apretado, descarta los comandos en cola y
+    /// le avisa al cerebro con un NACK del alcance dado.
+    fn halt(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -635,8 +542,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

@@ -1,0 +1,32 @@
+#!/bin/bash
+# Arranca la app de escritorio de Freefall para Linux (X11).
+#   freefall-app          la abre (si ya está abierta, no abre otra)
+#   freefall-app --cerrar la cierra junto con su cerebro
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+repo="$(cd "$here/../../.." && pwd)"
+pidfile="$HOME/.local/state/freefall/app.pid"
+
+# PID de la app si sigue viva y de verdad es ella (el PID pudo reusarse).
+running() {
+  [ -f "$pidfile" ] || return 1
+  local pid
+  pid="$(cat "$pidfile")"
+  [ -n "$pid" ] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- '-m freefall_linux_app' && echo "$pid"
+}
+
+if [ "${1:-}" = "--cerrar" ]; then
+  pid="$(running || true)"
+  if [ -n "$pid" ]; then
+    kill "$pid"
+    for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  fi
+  exit 0
+fi
+if running >/dev/null; then
+  echo "Freefall ya está abierto."
+  exit 0
+fi
+mkdir -p "$HOME/.local/state/freefall"
+cd "$here"
+setsid nohup "$repo/.venv/bin/python" -m freefall_linux_app >>"$HOME/.local/state/freefall/app.log" 2>&1 &

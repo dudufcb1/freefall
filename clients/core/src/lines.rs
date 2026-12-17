@@ -90,7 +90,19 @@ pub enum Line {
     NoInput {
         verb: String,
     },
+    /// Una línea de dibujo (box, circle, arrow, card, answer, clear...): no
+    /// manda entrada, la pinta la capa transparente del cliente.
+    Draw {
+        verb: String,
+    },
 }
+
+/// Verbos de dibujo que manda el cerebro a un cliente con la capacidad `draw`
+/// (`x-draw` en protocol/freefall-protocol.v1.json).
+pub const DRAW_VERBS: [&str; 16] = [
+    "box", "highlight", "circle", "ellipse", "line", "arrow", "stroke", "step", "label", "card", "text", "pen",
+    "marker", "erase", "answer", "clear",
+];
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
@@ -114,7 +126,11 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Draw { .. })
+    }
+    /// Lo que se pinta en la capa: los dibujos y `point` (señalar sin actuar).
+    pub fn is_overlay(&self) -> bool {
+        matches!(self, Line::Draw { .. }) || matches!(self, Line::NoInput { verb } if verb == "point")
     }
 }
 
@@ -165,7 +181,7 @@ fn is_quoted(s: &str) -> bool {
 /// The text of a line: quoted (`"` or `'`, with `\\ \" \' \n \t` escapes) or as
 /// written. An unknown escape stays as it is, so the client types exactly the
 /// text the brain checked.
-fn unquote(s: &str) -> Result<String, String> {
+pub fn unquote(s: &str) -> Result<String, String> {
     let s = s.trim();
     let Some(quote) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
         return Ok(s.into());
@@ -336,6 +352,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
             Line::Open { target }
         }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        v if DRAW_VERBS.contains(&v) => Line::Draw { verb: v.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })

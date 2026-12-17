@@ -132,6 +132,9 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Una interfaz le pregunta al usuario: la sesión no contesta sola y quien
+    /// la maneja responde con `Client::reply_confirm`.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

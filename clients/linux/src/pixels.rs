@@ -165,6 +165,20 @@ impl Canvas {
         }
     }
 
+    /// Pinta un rectángulo (`[x, y, w, h]` en pixeles del lienzo) de un color.
+    pub fn fill(&mut self, rect: [i64; 4], rgb: [u8; 3]) {
+        let x1 = rect[0].max(0);
+        let y1 = rect[1].max(0);
+        let x2 = (rect[0] + rect[2]).min(self.width as i64);
+        let y2 = (rect[1] + rect[3]).min(self.height as i64);
+        for y in y1..y2 {
+            for x in x1..x2 {
+                let p = ((y as usize) * self.width as usize + x as usize) * 3;
+                self.rgb[p..p + 3].copy_from_slice(&rgb);
+            }
+        }
+    }
+
     pub fn jpeg(&self, quality: u8) -> Result<Vec<u8>, String> {
         let (w, h) = (u16::try_from(self.width), u16::try_from(self.height));
         let (Ok(w), Ok(h)) = (w, h) else {
@@ -176,6 +190,30 @@ impl Canvas {
             .map_err(|e| format!("jpeg: {e}"))?;
         Ok(out)
     }
+}
+
+/// El rectángulo que abarca todo lo que cambió de `prev` a `cur`, en pixeles:
+/// `[]` si nada cambió más que `tolerance` en ningún canal, y el lienzo entero
+/// si cambió de tamaño.
+pub fn changed_rect(prev: &Canvas, cur: &Canvas, tolerance: u8) -> Vec<i64> {
+    if (prev.width, prev.height) != (cur.width, cur.height) {
+        return vec![0, 0, cur.width as i64, cur.height as i64];
+    }
+    let w = cur.width as usize;
+    let (mut x1, mut y1, mut x2, mut y2) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for (i, (a, b)) in prev.rgb.chunks_exact(3).zip(cur.rgb.chunks_exact(3)).enumerate() {
+        if a.iter().zip(b).any(|(p, q)| p.abs_diff(*q) > tolerance) {
+            let (x, y) = (i % w, i / w);
+            x1 = x1.min(x);
+            y1 = y1.min(y);
+            x2 = x2.max(x);
+            y2 = y2.max(y);
+        }
+    }
+    if x1 == usize::MAX {
+        return Vec::new();
+    }
+    vec![x1 as i64, y1 as i64, (x2 - x1 + 1) as i64, (y2 - y1 + 1) as i64]
 }
 
 /// Global points `[x, y, w, h]` to canvas pixels for a canvas showing `region`.
@@ -194,6 +232,32 @@ pub const JPEG_QUALITY: u8 = 70;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_rect_bounds_only_the_pixels_that_moved() {
+        // Dos cuadros iguales salvo un recuadro de 2x2 en (3, 1): el rectángulo
+        // cambiado es justo ese; cuadros idénticos dan "nada" ([]); un cuadro
+        // de otro tamaño cuenta como cambio total. Un cambio dentro de la
+        // tolerancia (ruido) no cuenta.
+        let a = Canvas::black(8, 4);
+        let mut b = a.clone();
+        b.fill([3, 1, 2, 2], [200, 10, 10]);
+        assert_eq!(changed_rect(&a, &b, 8), vec![3, 1, 2, 2]);
+        assert!(changed_rect(&a, &a, 8).is_empty());
+        assert_eq!(changed_rect(&a, &Canvas::black(4, 4), 8), vec![0, 0, 4, 4]);
+        let mut c = a.clone();
+        c.fill([0, 0, 8, 4], [5, 5, 5]);
+        assert!(changed_rect(&a, &c, 8).is_empty());
+    }
+
+    #[test]
+    fn fill_clips_to_the_canvas() {
+        // Un rectángulo que se sale del lienzo pinta solo la parte de adentro.
+        let mut c = Canvas::black(4, 4);
+        c.fill([2, 2, 10, 10], [9, 9, 9]);
+        assert_eq!(&c.rgb[(2 * 4 + 2) * 3..(2 * 4 + 2) * 3 + 3], &[9, 9, 9]);
+        assert_eq!(&c.rgb[0..3], &[0, 0, 0]);
+    }
 
     #[test]
     fn common_layouts_ignore_alpha_and_padding_between_rows() {

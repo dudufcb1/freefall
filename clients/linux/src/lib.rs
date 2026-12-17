@@ -27,11 +27,13 @@
 //! (pixels, ownership, paint tracking, the AT-SPI walk, key maps, event
 //! mapping, portal parsing) are pure and tested on any OS.
 
+pub mod app_mode;
 pub mod atspi;
 pub mod ax;
 pub mod display;
 pub mod input;
 pub mod keysyms;
+pub mod launcher;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;
@@ -114,6 +116,9 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("app") {
+        return app_mode::main(&args[1..]);
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -198,7 +203,7 @@ mod linux {
                 };
                 let capture = x11::X11Capture::new(x, target)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
+                    Box::new(x11::XTestInput::new(x11::X11::connect()?)?.with_speed(mouse_speed()))
                 } else {
                     Box::new(input::ElementsOnly)
                 };
@@ -242,6 +247,15 @@ mod linux {
                 })
             }
         }
+    }
+
+    /// `FREEFALL_MOUSE_SPEED` en pixeles por segundo (0 brinca directo).
+    fn mouse_speed() -> f64 {
+        std::env::var("FREEFALL_MOUSE_SPEED")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(x11::DEFAULT_MOUSE_SPEED)
     }
 
     fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {

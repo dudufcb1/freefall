@@ -15,3 +15,18 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+
+# Herramientas y notas locales
+.claude/
+.claude-assistant/
+.codebase/
+.cursor/
+.codex/
+.opencode/
+CLAUDE.md
+AGENTS.md
+.vscode/
+.idea/
+HANDOFF*.md
+NOTES*.md
+NOTAS*.md
