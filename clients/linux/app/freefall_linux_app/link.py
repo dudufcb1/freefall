@@ -31,6 +31,8 @@ BRAIN_PORT = 8765
 STATE_DIR = Path.home() / ".local" / "state" / "freefall"
 
 UiEvent = dict[str, object]
+RESPAWN_DELAY_MS = 1500
+MAX_RESPAWNS_PER_MINUTE = 3
 # Modo de la app (preferencias) -> modo del cliente y del cerebro.
 CLIENT_MODES = {"guia": "guide", "hacer": "drive"}
 
@@ -84,6 +86,17 @@ class ClientLink:
 
     def __init__(self, settings: Settings, on_event: Callable[[UiEvent], None]) -> None:
         self.on_event = on_event
+        # Las mismas preferencias que la app va cambiando (modo): si el cliente
+        # se cae, se vuelve a levantar con las de ese momento.
+        self.settings = settings
+        self.quitting = False
+        self._deaths: list[float] = []
+        self._buffer = b""
+        self.proc = self._spawn()
+
+    def _spawn(self) -> subprocess.Popen[bytes]:
+        """Arranca el cliente con las preferencias actuales y escucha su salida."""
+        settings = self.settings
         # En "smart" el cliente pregunta y la app decide qué se aprueba sola.
         policy = "approve" if settings.confirm == "approve" else "ask"
         args = [str(CLIENT_BIN), "app", "--confirm", policy, "--mode", CLIENT_MODES[settings.mode]]
@@ -91,26 +104,46 @@ class ClientLink:
             args += ["--memory", settings.custom_instructions.strip()]
         env = dict(os.environ, FREEFALL_MOUSE_SPEED=str(settings.mouse_speed))
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        self.proc = subprocess.Popen(
+        proc = subprocess.Popen(
             args,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=open(STATE_DIR / "client.log", "ab"),  # queda abierto: el proceso hijo escribe ahí mientras vive
             env=env,
         )
-        stdout = self.proc.stdout
+        stdout = proc.stdout
         assert stdout is not None
         self._buffer = b""
         GLib.io_add_watch(stdout.fileno(), GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, self._read)
+        return proc
+
+    def _died(self) -> None:
+        """El cliente se cerró solo: se vuelve a levantar, salvo que truene en
+        cadena (más de 3 veces en un minuto), y ahí se avisa."""
+        if self.quitting:
+            return
+        now = time.monotonic()
+        self._deaths = [t for t in self._deaths if now - t < 60] + [now]
+        if len(self._deaths) > MAX_RESPAWNS_PER_MINUTE:
+            self.on_event({"type": "error", "code": "client", "message": "el cliente se cerró varias veces seguidas; revisa client.log"})
+            return
+        self.on_event({"type": "error", "code": "client-restart", "message": "el cliente se cerró; lo vuelvo a levantar"})
+
+        def respawn() -> bool:
+            if not self.quitting:
+                self.proc = self._spawn()
+            return False
+
+        GLib.timeout_add(RESPAWN_DELAY_MS, respawn)
 
     def _read(self, fd: int, condition: GLib.IOCondition) -> bool:
         """Junta lo que llegó, entrega cada línea completa y sigue escuchando."""
         if condition & GLib.IOCondition.HUP and not condition & GLib.IOCondition.IN:
-            self.on_event({"type": "error", "code": "client", "message": "el cliente se cerró"})
+            self._died()
             return False
         chunk = os.read(fd, 65536)
         if not chunk:
-            self.on_event({"type": "error", "code": "client", "message": "el cliente se cerró"})
+            self._died()
             return False
         self._buffer += chunk
         *lines, self._buffer = self._buffer.split(b"\n")
@@ -153,6 +186,7 @@ class ClientLink:
         self.send({"type": "confirm", "id": confirm_id, "approved": approved})
 
     def quit(self) -> None:
+        self.quitting = True
         self.send({"type": "quit"})
         try:
             self.proc.wait(3)

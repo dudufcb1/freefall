@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 import gi
 
@@ -18,6 +19,8 @@ from gi.repository import GLib, Gtk, Pango  # noqa: E402
 from .desktop import Display, describe_display  # noqa: E402
 
 MAX_ACTIVITY = 200
+# La actividad también queda en un archivo, para revisarla después.
+ACTIVITY_LOG = Path.home() / ".local" / "state" / "freefall" / "actividad.log"
 OBJECTIVE_SAVE_MS = 700
 
 # Clase CSS de cada tipo de renglón de la actividad (el color del punto).
@@ -31,10 +34,12 @@ class Panel(Gtk.Box):  # type: ignore[misc]  # PyGObject no trae tipos para mypy
         on_display: Callable[[int], None],
         on_objective: Callable[[str], None],
         on_clear: Callable[[], None],
+        on_quit: Callable[[], None],
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.get_style_context().add_class("panel")
         self.on_mode, self.on_display, self.on_objective, self.on_clear = on_mode, on_display, on_objective, on_clear
+        self.on_quit = on_quit
         self._quiet = False
         self._objective_timer = 0
         self._build()
@@ -97,6 +102,10 @@ class Panel(Gtk.Box):  # type: ignore[misc]  # PyGObject no trae tipos para mypy
         clear.set_tooltip_text("Empieza una conversación nueva: olvida lo que se habló y detiene lo que esté haciendo")
         clear.connect("clicked", lambda _b: self.on_clear())
         actions.pack_start(clear, False, False, 0)
+        close = Gtk.Button(label="Cerrar Freefall")
+        close.set_tooltip_text("Cierra la barra, el micrófono, el cliente y el cerebro")
+        close.connect("clicked", lambda _b: self.on_quit())
+        actions.pack_start(close, False, False, 0)
         self.session = Gtk.Label(label="", xalign=1)
         self.session.get_style_context().add_class("hint")
         actions.pack_end(self.session, False, False, 0)
@@ -175,10 +184,19 @@ class Panel(Gtk.Box):  # type: ignore[misc]  # PyGObject no trae tipos para mypy
         row.pack_start(label, True, True, 0)
         self.activity.pack_start(row, False, False, 0)
         row.show_all()
+        self._append_file(kind, text)
         children = self.activity.get_children()
         for old in children[: max(0, len(children) - MAX_ACTIVITY)]:
             self.activity.remove(old)
         GLib.idle_add(self._scroll_to_end)
+
+    def _append_file(self, kind: str, text: str) -> None:
+        try:
+            ACTIVITY_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with ACTIVITY_LOG.open("a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{kind}] {text}\n")
+        except OSError:
+            pass  # sin archivo la actividad se sigue viendo en el panel
 
     def _scroll_to_end(self) -> bool:
         adj = self._scroll.get_vadjustment()

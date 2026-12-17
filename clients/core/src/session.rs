@@ -58,7 +58,11 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
+// Cuadros que se recuerdan para traducir las coordenadas de un comando al
+// cuadro que vio el modelo. El modo app manda uno cada medio segundo mientras
+// trabaja y un modelo lento tarda 10 s o más en un turno: con 16 (8 s) sus
+// clics llegaban con no_frame_mapping. 240 cubren dos minutos.
+const KEEP_FRAMES: usize = 240;
 const KEEP_TABLES: usize = 8;
 
 pub struct Client<T: Transport> {

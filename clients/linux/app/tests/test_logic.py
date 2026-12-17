@@ -176,3 +176,14 @@ def test_activity_tells_commands_in_spanish() -> None:
     assert describe('step 2 10 10 "Guardar"') == "Paso 2: «Guardar»"
     assert describe("wait 500") is None
     assert describe("algo raro 1 2") == "algo raro 1 2"
+
+
+def test_judge_sees_the_objective_and_the_running_task() -> None:
+    """El filtro recibe el objetivo y la tarea junto con la frase, para no
+    descartar una aclaración como "no, de las largas"; sin contexto, solo la frase."""
+    from freefall_linux_app.judge import judge_text
+
+    text = judge_text("no, de las que son largas", "Objetivo de la sesión: lavadoras de cubeta")
+    assert "lavadoras de cubeta" in text and "«no, de las que son largas»" in text
+    assert "aclaración" in text
+    assert judge_text("abre la calculadora", "") == "abre la calculadora"

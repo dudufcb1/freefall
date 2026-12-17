@@ -153,6 +153,9 @@ class Voice:
         self.hints = hints
         self.cb = cb
         self.muted = False
+        # Objetivo y tarea en curso para juzgar si una frase va para el agente;
+        # la app lo reemplaza (se lee desde el hilo de voz, solo lectura).
+        self.context: Callable[[], str] = lambda: ""
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="freefall-voice", daemon=True)
 
@@ -170,7 +173,7 @@ class Voice:
         """Pregunta si la frase iba para el agente y la entrega con esa probabilidad."""
 
         async def judge() -> None:
-            p = await self._judge.addressed(phrase) if self._judge else None
+            p = await self._judge.addressed(phrase, self.context()) if self._judge else None
 
             def deliver() -> bool:
                 self.cb.final(phrase, p)

@@ -46,6 +46,15 @@ class Steering:
         self.ended_at = now
         self.finished = state == "done"
 
+    def current(self, now: float | None = None) -> str | None:
+        """La orden que sigue abierta (en curso o cortada hace poco), si hay."""
+        now = time.monotonic() if now is None else now
+        if self.root is None:
+            return None
+        if self.active or (not self.finished and now - self.ended_at <= FOLLOW_UP_S):
+            return self.root
+        return None
+
     def reset(self) -> None:
         """El usuario detuvo todo: lo siguiente es una tarea nueva."""
         self.root, self.clarifications, self.active, self.finished = None, [], False, True

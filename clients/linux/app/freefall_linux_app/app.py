@@ -95,7 +95,7 @@ class App:
         self.displays: list[Display] = []
         self.brain = Brain()
         self.brain.ensure()
-        self.panel = Panel(self.set_mode, self.set_display, self.set_objective, self.clear_context)
+        self.panel = Panel(self.set_mode, self.set_display, self.set_objective, self.clear_context, self.quit)
         self.panel.set_values(settings.mode, settings.display, settings.objective)
         self.bar = Bar(self.submit, self.stop, self.set_mic, self.reply_confirm, settings.corner, self.panel)
         self.overlay = Overlay()
@@ -139,6 +139,7 @@ class App:
             VoiceCallbacks(partial=self.on_partial, final=self.on_final, state=self.on_voice_state),
         )
         voice.muted = not self.settings.voice
+        voice.context = self._judge_context
         self.bar.set_mic(self.settings.voice)
         voice.start()
         return voice
@@ -150,6 +151,19 @@ class App:
         self._mask_bar()
         self._anchor_answers()
         return False
+
+    def _judge_context(self) -> str:
+        """Lo que el filtro de "¿esto va para mí?" necesita saber: el objetivo,
+        la tarea que está haciendo (o que se acaba de cortar) y el modo."""
+        lines: list[str] = []
+        mode = "explicar y señalar" if self.settings.mode == "guia" else "operar la computadora"
+        lines.append(f"Modo: {mode}.")
+        if self.settings.objective.strip():
+            lines.append(f"Objetivo de la sesión: {self.settings.objective.strip()}")
+        current = self.steering.current()
+        if current:
+            lines.append(f"Tarea en curso o recién cortada: {current}")
+        return "\n".join(lines)
 
     def _mask_bar(self) -> bool:
         """Le dice al cliente dónde está la barra para taparla en los cuadros:
@@ -347,6 +361,10 @@ class App:
         if code == "connection":
             self.bar.set_status("connecting", "Sin conexión con el cerebro, reintentando…")
             return
+        if code == "client-restart":
+            self.bar.set_status("connecting", "Reconectando…")
+            self.panel.log("warn", "El cliente se cerró; lo vuelvo a levantar.")
+            return
         self.bar.set_status("error")
         self.bar.show_reply(friendly_error(message or code), "error")
         self.panel.log("fail", friendly_error(message or code))
@@ -361,6 +379,7 @@ class App:
             if isinstance(d, dict)
         ]
         self.panel.set_displays(self.displays, self.settings.display)
+        self._mask_bar()  # un cliente nuevo no sabe dónde está la barra
         if self.settings.display:
             self.link.display(self.settings.display)
         mode = "Guía" if e.get("mode") == "guide" else "Hacer"
