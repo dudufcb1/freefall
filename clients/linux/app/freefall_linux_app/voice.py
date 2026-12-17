@@ -16,6 +16,7 @@ import asyncio
 import json
 import math
 import struct
+import subprocess
 import threading
 import time
 from collections import deque
@@ -147,8 +148,10 @@ class Transcript:
 class Voice:
     """El micrófono y la sesión de Soniox; `muted` lo apaga sin cerrar nada."""
 
-    def __init__(self, api_key: str, model: str, hints: list[str], cb: VoiceCallbacks) -> None:
+    def __init__(self, api_key: str, model: str, hints: list[str], cb: VoiceCallbacks, device: str = "") -> None:
         self.api_key = api_key
+        # Entrada de PulseAudio/PipeWire de donde se graba; "" es la del sistema.
+        self.device = device
         self.model = model
         self.hints = hints
         self.cb = cb
@@ -156,6 +159,8 @@ class Voice:
         # Objetivo y tarea en curso para juzgar si una frase va para el agente;
         # la app lo reemplaza (se lee desde el hilo de voz, solo lectura).
         self.context: Callable[[], str] = lambda: ""
+        # False en conversación enfocada: ninguna frase se descarta.
+        self.judging: Callable[[], bool] = lambda: True
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="freefall-voice", daemon=True)
 
@@ -173,7 +178,9 @@ class Voice:
         """Pregunta si la frase iba para el agente y la entrega con esa probabilidad."""
 
         async def judge() -> None:
-            p = await self._judge.addressed(phrase, self.context()) if self._judge else None
+            # En conversación enfocada todo va para el agente: no se pregunta.
+            judge = self._judge if self.judging() else None
+            p = await judge.addressed(phrase, self.context()) if judge else None
 
             def deliver() -> bool:
                 self.cb.final(phrase, p)
@@ -205,6 +212,7 @@ class Voice:
             self._judge = None
         mic = await asyncio.create_subprocess_exec(
             "parec",
+            *([f"--device={self.device}"] if self.device else []),
             "--raw",
             "--format=s16le",
             f"--rate={RATE}",
@@ -304,3 +312,38 @@ class Voice:
                     self._emit(self.cb.partial, partial)
             if payload.get("finished"):
                 return
+
+
+# Nombre legible de las entradas conocidas; la primera es la recomendada.
+KNOWN_SOURCES = {"voz_limpia": "Voz limpia: quita lo que suena en tus bocinas (recomendado)"}
+
+
+def list_sources() -> list[tuple[str, str]]:
+    """Las entradas de audio (sin los monitores de las bocinas) como
+    (nombre, etiqueta); la primera es "la del sistema" ("")."""
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sources"], capture_output=True, text=True, timeout=3)
+        sources = json.loads(out.stdout or "[]")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        sources = []
+    try:
+        default = subprocess.run(["pactl", "get-default-source"], capture_output=True, text=True, timeout=3).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        default = ""
+    names = {
+        s.get("name"): s.get("description")
+        for s in (sources if isinstance(sources, list) else [])
+        if isinstance(s, dict)
+    }
+    default_label = names.get(default)
+    system = f"La del sistema ({default_label})" if isinstance(default_label, str) else "La del sistema"
+    items: list[tuple[str, str]] = [("", system)]
+    for s in sources if isinstance(sources, list) else []:
+        name = s.get("name") if isinstance(s, dict) else None
+        if not isinstance(name, str) or name.endswith(".monitor"):
+            continue
+        description = s.get("description")
+        label = KNOWN_SOURCES.get(name) or (description if isinstance(description, str) and description != "(null)" else name)
+        items.append((name, label))
+    items.sort(key=lambda item: (item[0] not in KNOWN_SOURCES, item[0] != ""))
+    return items

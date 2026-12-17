@@ -30,7 +30,7 @@ from .link import STATE_DIR, Brain, ClientLink, UiEvent  # noqa: E402
 from .overlay import Overlay  # noqa: E402
 from .settings import Settings, load, load_keys, save  # noqa: E402
 from .steering import Steering  # noqa: E402
-from .voice import Voice, VoiceCallbacks  # noqa: E402
+from .voice import Voice, VoiceCallbacks, list_sources  # noqa: E402
 
 LABELS = {
     "Listening": ("listening", "Te escucho. Dime qué hacer…"),
@@ -95,8 +95,17 @@ class App:
         self.displays: list[Display] = []
         self.brain = Brain()
         self.brain.ensure()
-        self.panel = Panel(self.set_mode, self.set_display, self.set_objective, self.clear_context, self.quit)
+        self.panel = Panel(
+            self.set_mode,
+            self.set_display,
+            self.set_objective,
+            self.clear_context,
+            self.quit,
+            self.set_mic_source,
+            self.set_focused,
+        )
         self.panel.set_values(settings.mode, settings.display, settings.objective)
+        self.panel.set_mics(list_sources(), settings.mic, settings.focused)
         self.bar = Bar(self.submit, self.stop, self.set_mic, self.reply_confirm, settings.corner, self.panel)
         self.overlay = Overlay()
         self.link = ClientLink(settings, self.on_event)
@@ -137,9 +146,11 @@ class App:
             self.settings.stt_model,
             self.settings.language_hints,
             VoiceCallbacks(partial=self.on_partial, final=self.on_final, state=self.on_voice_state),
+            device=self.settings.mic,
         )
         voice.muted = not self.settings.voice
         voice.context = self._judge_context
+        voice.judging = lambda: not self.settings.focused
         self.bar.set_mic(self.settings.voice)
         voice.start()
         return voice
@@ -244,6 +255,23 @@ class App:
         save(self.settings)
         self.panel.log("info", f"Objetivo: {objective}" if objective else "Sin objetivo.")
 
+    def set_mic_source(self, source: str) -> None:
+        """Cambia la entrada de audio: se reinicia la escucha con la nueva."""
+        self.settings.mic = source
+        save(self.settings)
+        if self.voice:
+            self.voice.stop()
+        self.voice = self._start_voice()
+        self.panel.log("info", f"Micrófono: {source or 'el del sistema'}.")
+
+    def set_focused(self, focused: bool) -> None:
+        self.settings.focused = focused
+        save(self.settings)
+        self.panel.log(
+            "info",
+            "Conversación enfocada: todo lo que digas es para él." if focused else "Vuelve a descartar la plática ajena.",
+        )
+
     def clear_context(self) -> None:
         self._fresh_start()
         self.link.restart()
@@ -286,7 +314,7 @@ class App:
             self.stop()
             self.bar.show_reply("Detenido.")
             return
-        if addressed is not None and addressed < ADDRESSED_MIN:
+        if not self.settings.focused and addressed is not None and addressed < ADDRESSED_MIN:
             self.bar.show_reply(f"(no era para mí) {text}", "hearing")
             self.panel.log("info", f"No era para mí: {text}")
             return

@@ -50,6 +50,12 @@ class Settings:
     objective: str = ""
     # Mandar con cada instrucción la lista de ventanas abiertas (títulos incluidos).
     window_map: bool = True
+    # Entrada de audio de donde escucha ("" = la del sistema; voz_limpia quita
+    # lo que suena en las bocinas).
+    mic: str = ""
+    # Conversación enfocada: todo lo que se dice es para el agente y sobre el
+    # tema; no se pasa por el filtro de "¿esto va para mí?".
+    focused: bool = False
 
 
 def load(path: Path = SETTINGS_PATH) -> Settings:
@@ -82,6 +88,8 @@ def load(path: Path = SETTINGS_PATH) -> Settings:
         display=max(0, _get(raw, "display", d.display)),
         objective=_get(raw, "objective", d.objective),
         window_map=_get(raw, "window_map", d.window_map),
+        mic=_get(raw, "mic", d.mic),
+        focused=_get(raw, "focused", d.focused),
     )
 
 

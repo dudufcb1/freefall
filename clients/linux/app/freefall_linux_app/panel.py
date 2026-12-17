@@ -35,11 +35,14 @@ class Panel(Gtk.Box):  # type: ignore[misc]  # PyGObject no trae tipos para mypy
         on_objective: Callable[[str], None],
         on_clear: Callable[[], None],
         on_quit: Callable[[], None],
+        on_mic: Callable[[str], None],
+        on_focused: Callable[[bool], None],
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.get_style_context().add_class("panel")
         self.on_mode, self.on_display, self.on_objective, self.on_clear = on_mode, on_display, on_objective, on_clear
         self.on_quit = on_quit
+        self.on_mic, self.on_focused = on_mic, on_focused
         self._quiet = False
         self._objective_timer = 0
         self._build()
@@ -75,6 +78,17 @@ class Panel(Gtk.Box):  # type: ignore[misc]  # PyGObject no trae tipos para mypy
         display_box.pack_start(self.display, False, False, 0)
         row.pack_start(display_box, True, True, 0)
         self.pack_start(row, False, False, 0)
+
+        self.pack_start(self._title("Micrófono"), False, False, 0)
+        self.mic = Gtk.ComboBoxText()
+        self.mic.connect("changed", self._mic_changed)
+        self.pack_start(self.mic, False, False, 0)
+        self.focused = Gtk.CheckButton(label="Conversación enfocada: todo lo que digo es para él")
+        self.focused.set_tooltip_text(
+            "Te comprometes a hablar solo del tema: no descarta ninguna frase como plática con alguien más"
+        )
+        self.focused.connect("toggled", self._focused_toggled)
+        self.pack_start(self.focused, False, False, 0)
 
         self.pack_start(self._title("Objetivo"), False, False, 0)
         self.objective = Gtk.TextView()
@@ -130,6 +144,26 @@ class Panel(Gtk.Box):  # type: ignore[misc]  # PyGObject no trae tipos para mypy
         self.display.set_active_id(str(display))
         self.objective.get_buffer().set_text(objective)
         self._quiet = False
+
+    def set_mics(self, sources: list[tuple[str, str]], selected: str, focused: bool) -> None:
+        """Llena el selector de micrófono y la casilla de conversación enfocada."""
+        self._quiet = True
+        self.mic.remove_all()
+        for name, label in sources:
+            self.mic.append(name or "sistema", label)
+        if not self.mic.set_active_id(selected or "sistema"):
+            self.mic.set_active_id("sistema")
+        self.focused.set_active(focused)
+        self._quiet = False
+
+    def _mic_changed(self, combo: Gtk.ComboBoxText) -> None:
+        active = combo.get_active_id()
+        if not self._quiet and active is not None:
+            self.on_mic("" if active == "sistema" else active)
+
+    def _focused_toggled(self, button: Gtk.CheckButton) -> None:
+        if not self._quiet:
+            self.on_focused(bool(button.get_active()))
 
     def set_displays(self, displays: list[Display], selected: int) -> None:
         self._quiet = True
